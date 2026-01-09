@@ -32,6 +32,7 @@ export type ShoppingList = {
     name: string;
     items: ShoppingItem[];
     partnerInvited?: boolean;
+    shareCode?: string;
     finishedAt?: number;
 };
 
@@ -139,6 +140,11 @@ function normalizePriceType(raw: unknown): "total" | "unidade" | undefined {
 function normalizeList(l: ShoppingList): ShoppingList {
     return {
         ...l,
+        shareCode:
+            typeof (l as any).shareCode === "string" &&
+            (l as any).shareCode.trim()
+                ? (l as any).shareCode.trim()
+                : undefined,
         items: (l.items || []).map((it) => ({
             ...it,
             status: normalizeStatus((it as any).status),
@@ -158,6 +164,27 @@ function normalizeList(l: ShoppingList): ShoppingList {
             priceType: normalizePriceType((it as any).priceType),
         })),
     };
+}
+
+type SharedListSnapshot = {
+    name: string;
+    items: Array<{
+        name: string;
+        quantity?: number;
+        price?: number;
+        priceType?: "total" | "unidade";
+    }>;
+    createdAt: number;
+};
+
+function shareKey(code: string) {
+    return `lf_share_${code}`;
+}
+
+function createShareCode(): string {
+    // Formato semelhante ao exemplo (timestamp em ms)
+    const base = Date.now().toString();
+    return base;
 }
 
 function loadInitialState(): ShoppingState {
@@ -263,6 +290,8 @@ function createList(
         id,
         name: baseName,
         items,
+        partnerInvited: false,
+        shareCode: undefined,
     };
 
     state.value.lists.unshift(newList);
@@ -368,7 +397,59 @@ function invitePartner() {
     if (!activeUserId.value) throw new Error("Not authenticated");
     const l = ensureList();
     l.partnerInvited = true;
+    if (!l.shareCode) l.shareCode = createShareCode();
+
+    const snapshot: SharedListSnapshot = {
+        name: l.name,
+        createdAt: Date.now(),
+        items: (l.items || []).map((it) => ({
+            name: it.name,
+            quantity: it.quantity,
+            price: it.price,
+            priceType: it.priceType,
+        })),
+    };
+    writeJson(shareKey(l.shareCode), snapshot);
     persist();
+    return l.shareCode;
+}
+
+function importFromShareCode(codeRaw: string): string {
+    if (!activeUserId.value) throw new Error("Not authenticated");
+    const code = codeRaw.trim();
+    if (!code) throw new Error("Código inválido");
+
+    const snapshot = readJson<SharedListSnapshot | null>(shareKey(code), null);
+    if (!snapshot) throw new Error("Código não encontrado");
+
+    const now = Date.now();
+    const id = createId("list");
+    const items: ShoppingItem[] = (snapshot.items || []).map((it) => ({
+        id: createId("item"),
+        name: it.name,
+        quantity: it.quantity,
+        price: it.price,
+        priceType: it.priceType,
+        status: "pendente",
+        foundBy: undefined,
+        statusBy: undefined,
+        statusAt: undefined,
+        createdAt: now,
+        updatedAt: now,
+    }));
+
+    const newList: ShoppingList = {
+        id,
+        name: snapshot.name || "Lista compartilhada",
+        items,
+        partnerInvited: true,
+        shareCode: undefined,
+    };
+
+    state.value.lists.unshift(newList);
+    state.value.activeListId = id;
+    persist();
+    return id;
 }
 
 function finishShopping() {
@@ -403,6 +484,7 @@ export function useShoppingList() {
         removeItem,
         setItemStatus,
         invitePartner,
+        importFromShareCode,
         finishShopping,
         reactivateShopping,
     };
